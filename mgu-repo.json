@@ -61,6 +61,11 @@
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
       }
+    },
+    {
+      "id": "vr-cast-autostart",
+      "kind": "tool",
+      "path": "tools/vr-cast-autostart"
     }
   ]
 }
