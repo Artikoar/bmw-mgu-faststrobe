@@ -4,6 +4,10 @@
  * A side can be the front fog light (BDC output, on / off), a headlight LED channel (FLM_KANAL A54B start / stop),
  * or both together. TASU takes one request at a time (~150-200 ms each), so every request waits for its answer;
  * that wait is the flash. Speed «mid» / «slow» add a hold after «on» and after «off».
+ * The high beam at speed «max» is different: one request is one whole flash, the body controller times it and
+ * switches it off itself (as Ambient in idrive7-apps), so it flashes about twice as often. That function is both
+ * sides at once, so the headlight that has to stay dark gets its high beam channel held at 0 %: N flashes show on
+ * one side, then the hold moves over. A module refusing either request puts the run back on the on / off way.
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
  */
@@ -86,11 +90,12 @@ class Strobe {
         this.reason = STATUS.off;
         this.failures = {};
         this.status = STATUS.starting;
-        this.used = light;
+        const timed = o.light === 'high' && hold === 0;
+        this.used = timed ? { timed: true, ch: light.ch } : light;
         this.timer = this.setTimeout(() => { this.stop(STATUS.auto); }, minutes * 60000);
-        this.log('start', { fog: light.fog, channel: light.ch, hold: hold, perSide: perSide, minutes: minutes });
+        this.log('start', { fog: light.fog, channel: light.ch, timed: timed, hold: hold, perSide: perSide, minutes: minutes });
         // done is set before the first request goes out, so a stop() from inside a send waits for the right run
-        this.done = Promise.resolve().then(() => this._run(light, hold, perSide));
+        this.done = Promise.resolve().then(() => (timed ? this._runTimed(light, perSide) : this._run(light, hold, perSide)));
         return this.done;
     }
 
@@ -123,6 +128,46 @@ class Strobe {
         await this._finish();
     }
 
+    /** the high beam by timed flashes: one request each, no «off» to send in between; the other side is held dark */
+    async _runTimed(light, perSide) {
+        let refused = false;
+        // a refusal (the module answered «no») means this car can't do it this way; silence is counted as usual
+        const ask = async (target, frame) => {
+            const ok = await this._loopReq(target, frame);
+            if (!ok && this.last.nrc !== undefined) refused = true;
+            return ok;
+        };
+        try {
+            for (const t of [BDC].concat(FLM)) {
+                if (!(await this._req(t, FRAMES.session))) {
+                    this.stopping = true;
+                    this.reason = STATUS.refused;
+                    break;
+                }
+            }
+            if (!this.stopping) this.status = STATUS.on;
+            let held = null;
+            for (let side = 0; !this.stopping && !refused; side = 1 - side) {
+                const other = FLM[1 - side];
+                // two different modules, so both go out at once: the gap between the sides stays short
+                const swap = [ask(other, FRAMES.highDark)];
+                if (held !== null) swap.push(ask(held, FRAMES.stop));
+                await Promise.all(swap);
+                held = other;
+                for (let i = 0; i < perSide && !this.stopping && !refused; i++) await ask(BDC, FRAMES.highFlash);
+            }
+        } catch (e) {
+            this.log('loop', { error: String(e && e.message || e) });
+        }
+        if (refused && !this.stopping) {
+            this.log('timed refused', { nrc: this.last.nrc });
+            for (const t of FLM) await this._req(t, FRAMES.stop);
+            this.failures = {};
+            return this._run(light, 0, perSide);
+        }
+        await this._finish();
+    }
+
     /** one side on or off: the fog output, then the headlight channel (each skipped once stopping) */
     async _side(light, side, on) {
         if (light.fog && !this.stopping) await this._loopReq(BDC, FRAMES.fog(FOG[side], on));
@@ -133,6 +178,10 @@ class Strobe {
         this.clearTimeout(this.timer);
         this.timer = null;
         const used = this.used || LIGHTS.fog;
+        if (used.timed) {
+            await this._req(BDC, FRAMES.highOff);
+            await this._req(BDC, FRAMES.normal);
+        }
         if (used.fog) {
             for (const o of FOG) await this._req(BDC, FRAMES.fog(o, false));
             await this._req(BDC, FRAMES.normal);

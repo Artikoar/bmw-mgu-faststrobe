@@ -81,6 +81,7 @@ function headUnit(stage, o) {
     hu.widgetFn = null;
     const ctx = hu.ctx = {
         ui, settings, spec, dataDir: out, log, display,
+        app: new EventEmitter(),   // as mgu.js: apps listen for MainApp's 'shutdown'
         canvas: (w, h) => display.canvas(w, h),
         onTab(fn) { display.onTab = fn; },
         // as kit/mgu.js: the kit's own screen (tabs, page buttons, sheets, scrolling) where the renderer has the app

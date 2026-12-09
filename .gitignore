@@ -1,3 +1,7 @@
 node_modules/
 .DS_Store
 *.tgz
+dist/
+oap-sdk/
+__pycache__/
+preview/

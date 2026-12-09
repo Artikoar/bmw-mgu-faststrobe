@@ -2,50 +2,6 @@
   "schema": 1,
   "components": [
     {
-      "id": "vr-hud-turn",
-      "kind": "tool",
-      "path": "tools/vr-hud-turn"
-    },
-    {
-      "id": "vr_hud_turn",
-      "kind": "app",
-      "path": "apps/vr_hud_turn",
-      "icon": "icon.png",
-      "mguHmi": [
-        "ID7"
-      ],
-      "build": {
-        "python": "kit/tools/build.py",
-        "args": [
-          "{id}"
-        ],
-        "sdk": "oap-sdk",
-        "output": "dist/{id}@{version}.tgz"
-      }
-    },
-    {
-      "id": "vr-warmup",
-      "kind": "tool",
-      "path": "tools/vr-warmup"
-    },
-    {
-      "id": "vr_xdrive",
-      "kind": "app",
-      "path": "apps/vr_xdrive",
-      "icon": "icon.png",
-      "mguHmi": [
-        "ID7"
-      ],
-      "build": {
-        "python": "kit/tools/build.py",
-        "args": [
-          "{id}"
-        ],
-        "sdk": "oap-sdk",
-        "output": "dist/{id}@{version}.tgz"
-      }
-    },
-    {
       "id": "vr_strobe",
       "kind": "app",
       "path": "apps/vr_strobe",
@@ -61,11 +17,6 @@
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
       }
-    },
-    {
-      "id": "vr-cast-autostart",
-      "kind": "tool",
-      "path": "tools/vr-cast-autostart"
     }
   ]
 }

@@ -1,62 +1,55 @@
-# Приложения для BMW с головным устройством MGU (iDrive 7)
+# Строб для BMW с головным устройством MGU (iDrive 7)
 
-Инструменты и приложения для [mgu-store](https://github.com/robertnisipeanu/mgu-store). Ставятся и обновляются из Store.
-Почти всё здесь машину только читает. Исключений два. «Задний привод» по двойному нажатию отправляет одну
-команду блоку VIP. «Строб» во время работы управляет туманками и фарами через диагностику. Инструменты рисуют через
-[Cluster renderer](https://github.com/robertnisipeanu/idrive-apps/tree/main/native/cluster-render).
+## $\color{red}{\textsf{WARNING: I made this app for myself, for testing.}}$
+## $\color{red}{\textsf{Use it at your own risk.}}$
 
-| Инструмент | Что делает | Подробно |
-|---|---|---|
-| «Поворотники на HUD» (`vr-hud-turn`) | Стрелка поворотника на проекционном дисплее мигает в такт реле. При аварийке горят обе стрелки, при мигании от ассистента смены полосы горит стрелка его стороны. | [tools/vr-hud-turn](tools/vr-hud-turn/README.md) |
-| Приложение «Поворотники на HUD» (`vr_hud_turn`) | Настройки стрелок в iDrive: выше или ниже, отдельно для Sport, шире или уже, размер, цвет и яркость. Там же запись лога и передача его на телефон. | [tools/vr-hud-turn](tools/vr-hud-turn/README.md#приложение-поворотники-на-hud) |
-| «Прогрев двигателя» (`vr-warmup`) | Синий термометр на приборке, пока мотор заведён и масло холоднее 80 °C. Масло прогрелось, значок гаснет. | [tools/vr-warmup](tools/vr-warmup/README.md) |
-| Приложение «Задний привод» (`vr_xdrive`) | По двойному нажатию отключает полный привод до выключения зажигания и показывает момент на передней оси. Только для VIP `0F2520` (X5 G05, X6 G06). | [apps/vr_xdrive](apps/vr_xdrive/README.md) |
-| Приложение «Строб» (`vr_strobe`) | Для шоу на закрытой площадке. Мигает туманками, фарами или туманками вместе с ДХО, ближним или дальним: левая сторона, потом правая. Туманки мигали при заглушенном двигателе. Проверено на X6 G06. | [apps/vr_strobe](apps/vr_strobe/README.md) |
-| «Карта CarPlay на приборке сама» (`vr-cast-autostart`) | При каждом запуске включает в Vizualyse Cast карту из телефона (Яндекс, Google, Apple) на приборке, ещё до подключения телефона, поэтому карта сразу по центру. Нужны hook111 и Cast из `Vizualyse/idrive-apps`. Проверено на X7 G07 2019. | [tools/vr-cast-autostart](tools/vr-cast-autostart/README.md) |
+## $\color{red}{\textsf{ВНИМАНИЕ: приложение сделано для себя, для тестов.}}$
+## $\color{red}{\textsf{Используйте на свой страх и риск.}}$
+
+Приложение «Строб» (`vr_strobe`) мигает штатными противотуманками и фарами: левая сторона, потом правая.
+Только для шоу на закрытой площадке. На дорогах общего пользования мигающий свет запрещён.
+
+Проверено на BMW X6 G06 2021. Настройки и отправляемые команды описаны в [apps/vr_strobe](apps/vr_strobe/README.md).
 
 ## Что нужно
 
-- BMW с головным устройством MGU (iDrive 7), root по SSH и установленный mgu-store.
-- В Store добавлен источник `robertnisipeanu/idrive-apps`. Оттуда Store сам поставит Cluster renderer, без него оба инструмента не работают. «Заднему приводу» и «Стробу» он не нужен.
-- Интернет в машине на время установки: телефон по USB, USB-адаптер Ethernet, LTE-модем или Wi-Fi через mgu-uplink.
-
-Проверено на BMW X6 G06 2021, прошивка P18_23w03.3-1-5. На другой машине положение стрелок, место значка и такт мигания
-может понадобиться подстроить в `config.json` каждого инструмента, ключи описаны в их README.
+- BMW с головным устройством MGU (iDrive 7), root по SSH и установленный
+  [mgu-store](https://github.com/robertnisipeanu/mgu-store).
+- Интернет в машине на время установки.
 
 ## Как поставить
 
-1. В Store: Add source, GitHub, `asloocod/bmw-mgu-apps-public`, канал `branch`.
-2. Установите нужный инструмент.
-3. Один раз перезапустите головное устройство. До перезапуска не останавливайте и не перезапускайте эти сервисы
-   командами `systemctl`: recmgr читает список своих сервисов только при загрузке, и остановленный сервис не из
-   этого списка перезагружает головное устройство.
+1. Выложите этот репозиторий на GitHub.
+2. В Store: Add source, GitHub, `<ваш-аккаунт>/<репозиторий>`, канал `branch`.
+3. Установите «Строб».
 
-Новые версии приходят в Store как обновления.
+## Сборка вручную
 
-## Настройки Cluster renderer
-
-Их правят по SSH в файле `/var/opt/cluster-render/cluster-render.local.conf`, затем выполняют
-`systemctl restart cluster-render`.
-
-Строка `hud_linger_ms = 0` для стрелок на HUD. Пока на HUD что-то показано, приборка сдвигает скорость вбок.
-С этой строкой скорость возвращается сразу, как погасли стрелки. Без неё через 3 секунды.
-
-Для прогрева обязательны две строки, иначе значок не появится:
+Нужен `oap-sdk`, извлечённый из своего головного устройства:
 
 ```
-panel_scene_id = 0x010004f2
-scene_ids_allowed = 0x010004f0,0x01000400,0x010004f1,0x010004f2
+node kit/tools/extract_sdk.js <путь/к/app.js>
+python kit/tools/build.py vr_strobe
 ```
 
-Почему так, написано в [tools/vr-warmup/README.md](tools/vr-warmup/README.md).
+Пакеты появятся в `dist/`. Без SDK можно проверить сборку: `python kit/tools/build.py --preview-only vr_strobe`.
 
-## Если что-то пошло не так
+## Разработка
 
-Для стрелок на HUD лог проще всего снять приложением «Поворотники на HUD»: «Начать запись лога», поездка,
-«Остановить запись лога», затем «Отдать лог на телефон» и файл в Telegram. Подробно в
-[tools/vr-hud-turn/README.md](tools/vr-hud-turn/README.md#лог-для-разбора).
+Предпросмотр экранов на компьютере (нужен Node.js):
 
-Удалить инструмент можно в Store. Журнал сервиса: `journalctl -u vr-hud-turn` или `journalctl -u vr-warmup`,
-те же строки сохраняются в `/var/opt/<инструмент>/log/events.log`.
+```
+python kit/tools/build.py --preview-only vr_strobe
+node kit/tools/preview.js dist/vr_strobe preview
+```
 
-Это любительские инструменты, их ставят на свою ответственность.
+`kit/tools/emu.js` (живой эмулятор в браузере) требует `kit/emu/web`, которого в этом репозитории нет.
+Он может быть в исходном [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps).
+
+## Происхождение
+
+Выделено из [asloocod/bmw-mgu-apps-public](https://github.com/asloocod/bmw-mgu-apps-public). Кит в `kit/` основан на
+[idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps), лицензия в
+[kit/LICENSE.idrive7-apps](kit/LICENSE.idrive7-apps).
+
+Это любительское приложение, его ставят на свою ответственность.

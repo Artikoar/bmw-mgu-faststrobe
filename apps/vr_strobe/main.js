@@ -17,7 +17,7 @@ mgu.run({
         const strobe = new Strobe({
             send: (target, sid, data) => {
                 if (!diag || !diag.p) return Promise.resolve({ ok: false, reason: 'канал не готов' });
-                return diag.physical(target, sid, data, 1500, replyTo(sid, data), { maxRetries: 0 })
+                return diag.physical(target, sid, data, 1500, replyTo(sid, data), { retryBaseMs: 20, maxRetries: 6 })
                     .then((reply) => (reply && reply[0] === sid + 0x40 ? { ok: true, reply: reply }
                         : { ok: false, nrc: reply ? reply[2] : undefined,
                             reason: reply ? 'отказ 0x' + (reply[2] || 0).toString(16) : 'нет ответа' }));
