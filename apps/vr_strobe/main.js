@@ -32,7 +32,7 @@ mgu.run({
         function draw() {
             const v = strobe.view();
             const status = !diag || !diag.p ? 'Канал не готов' : v.status;
-            const button = v.running ? 'Выключить строб' : 'Включить строб';
+            const button = v.running && !v.stopping ? 'Выключить строб' : 'Включить строб';
             const jobs = [];
             if (status !== shownStatus) { shownStatus = status; jobs.push(ui.text('STATUS', status)); }
             if (button !== shownButton) { shownButton = button; jobs.push(ui.text('BTN_TOGGLE', button)); }
@@ -57,6 +57,8 @@ mgu.run({
 
         ui.onClick('BTN_TOGGLE', () => {
             if (!diag || !diag.p) { draw(); return null; }
+            // a second press while it is still switching off must not turn it on again
+            if (strobe.view().stopping) return null;
             if (strobe.view().running) return halt();
             run();
             return null;

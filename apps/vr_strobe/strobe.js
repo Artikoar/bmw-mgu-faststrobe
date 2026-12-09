@@ -23,8 +23,10 @@ const LIGHTS = {
 Object.keys(CHANNEL).forEach((k) => { LIGHTS[k] = { fog: false, ch: CHANNEL[k] }; });
 const HOLD_MS = { max: 0, mid: 150, slow: 400 };
 const MAX_FAILURES = 3;
+const RENEW_MS = 1000;          // timed high beam: the dark side's hold lasts 2 s, sent again when this old
 const STATUS = {
     off: 'Выключен',
+    stopping: 'Выключается…',
     starting: 'Включается…',
     on: 'Строб работает',
     failed: 'Фары не отвечают',
@@ -38,6 +40,7 @@ class Strobe {
     constructor(o) {
         this.send = o.send;
         this.sleep = o.sleep;
+        this.now = o.now || Date.now;
         this.setTimeout = o.setTimeout || setTimeout;
         this.clearTimeout = o.clearTimeout || clearTimeout;
         this.log = o.log || (() => {});
@@ -51,7 +54,10 @@ class Strobe {
         this.done = Promise.resolve();
     }
 
-    view() { return { running: this.running, status: this.status }; }
+    view() {
+        const stopping = this.running && this.stopping;
+        return { running: this.running, stopping: stopping, status: stopping ? STATUS.stopping : this.status };
+    }
 
     /** one guarded request; true when the module answered it positively (the last answer stays in this.last) */
     _req(target, frame) {
@@ -146,15 +152,30 @@ class Strobe {
                 }
             }
             if (!this.stopping) this.status = STATUS.on;
-            let held = null;
-            for (let side = 0; !this.stopping && !refused; side = 1 - side) {
+            const going = () => !this.stopping && !refused;
+            let side = 0, held = null, heldAt = 0, flashes = 0;
+            // one request at a time, and no flash until the other side is known to be dark: a lost «dark» would
+            // flash both headlights
+            while (going()) {
                 const other = FLM[1 - side];
-                // two different modules, so both go out at once: the gap between the sides stays short
-                const swap = [ask(other, FRAMES.highDark)];
-                if (held !== null) swap.push(ask(held, FRAMES.stop));
-                await Promise.all(swap);
-                held = other;
-                for (let i = 0; i < perSide && !this.stopping && !refused; i++) await ask(BDC, FRAMES.highFlash);
+                const switching = held !== other;
+                if (switching || this.now() - heldAt >= RENEW_MS) {
+                    const at = this.now();
+                    if (!(await ask(other, FRAMES.highDark))) continue;
+                    held = other;
+                    heldAt = at;
+                    if (switching) {
+                        // the side about to flash was the dark one until now: let it go
+                        while (going() && !(await ask(FLM[side], FRAMES.stop)));
+                        // on a slow link the hold may be old again by now: the check above renews it
+                        continue;
+                    }
+                }
+                await ask(BDC, FRAMES.highFlash);
+                if (++flashes >= perSide) {
+                    flashes = 0;
+                    side = 1 - side;
+                }
             }
         } catch (e) {
             this.log('loop', { error: String(e && e.message || e) });

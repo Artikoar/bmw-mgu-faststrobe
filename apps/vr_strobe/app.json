@@ -2,7 +2,7 @@
   "id": "vr_strobe",
   "title": "Стробы (A)",
   "description": "Строб штатными противотуманками и фарами для шоу на закрытой площадке: левая сторона мигает, потом правая, по кругу (BDC LICHT_AUSGANG E3B5, FLM2 FLM_KANAL A54B). Пока строб включён, штатный свет может не гореть.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "vendor": "custom",
   "loggingId": "VRSB",
   "iconGlyph": "strobe",
