@@ -1,10 +1,15 @@
 # Строб для BMW с головным устройством MGU (iDrive 7)
 
-## $\color{red}{\textsf{WARNING: I made this app for myself, for testing.}}$
-## $\color{red}{\textsf{Use it at your own risk.}}$
+## $\color{red}{	extsf{WARNING!}}$
+## $\color{red}{	extsf{I made this app}}$
+## $\color{red}{	extsf{for myself, for testing.}}$
+## $\color{red}{	extsf{Use it at your own risk.}}$
 
-## $\color{red}{\textsf{ВНИМАНИЕ: приложение сделано для себя, для тестов.}}$
-## $\color{red}{\textsf{Используйте на свой страх и риск.}}$
+## $\color{red}{	extsf{ВНИМАНИЕ!}}$
+## $\color{red}{	extsf{Приложение сделано}}$
+## $\color{red}{	extsf{для себя, для тестов.}}$
+## $\color{red}{	extsf{Используйте на свой}}$
+## $\color{red}{	extsf{страх и риск.}}$
 
 Приложение «Строб» (`vr_strobe`) мигает штатными противотуманками и фарами: левая сторона, потом правая.
 Только для шоу на закрытой площадке. На дорогах общего пользования мигающий свет запрещён.
