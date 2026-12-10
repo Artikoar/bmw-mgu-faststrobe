@@ -13,7 +13,10 @@
  * head unit has taken the last one. Answers are watched as they come in (reply()).
  * «Both sides» (a switch of its own) uses the same timed high beam on both headlights at once, three flashes and a
  * short pause, with every other channel held dark; the pause is where those holds are sent again, one at a time.
- * While it runs the status line says how many requests and flashes a second get through.
+ * After a run the status line says how many requests and flashes a second got through. Not during it: a line that
+ * changes twice a second keeps rewriting the screen's texts, the likely reason presses of the button got lost (car).
+ * The fog light check takes «both sides» apart, to see what makes the car light its fog lights: flashes alone, then
+ * everything held dark without flashes, then both; the status line says which one is on.
  * Every request that fails is put into words for the screen (errorText()).
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
@@ -36,9 +39,10 @@ const EXP_GAP_MS = 80;          // «exp»: the shortest time between two reques
 const EXP_LIMIT = 15;           // «exp»: this many requests unanswered, or refused in a row, by one module end it
 const ERRORS_SHOWN = 4;
 const BOTH_FLASHES = 3;         // «both sides»: this many flashes, then the pause
-const BOTH_PAUSE_MS = 400;
-const BOTH_RENEW_MS = 15000;    // «both sides»: a hold lasts 20 s; one this old is sent again without waiting its turn
+const BOTH_PAUSE_MS = 600;
+const BOTH_RENEW_MS = 38000;    // «both sides»: a hold lasts 45 s; one this old is sent again without waiting its turn
 const AUTO_OFF_S = [5, 10, 15, 30, 60];
+const CHECK_STAGE_MS = 8000;
 const TRANSPORT_OK = ['NO_ERROR', 'REQUEST_PENDING', '0', '1'];
 const MODULE = { [BDC]: 'Блок кузова', [FLM[0]]: 'Левая фара', [FLM[1]]: 'Правая фара' };
 const SERVICE = { 0x10: 'тестовый режим', 0x2E: 'мигнуть дальним', 0x2F: 'туманка', 0x31: 'канал фары' };
@@ -57,6 +61,11 @@ const STATUS = {
     refused: 'Фары не перешли в тестовый режим',
     engine: 'Туманки работают только при заглушенном двигателе',
     noFlash: 'Машина не принимает быстрый дальний',
+    check1: 'Этап 1 из 3: только вспышки',
+    check2prep: 'Этап 2 из 3: гашу свет…',
+    check2: 'Этап 2 из 3: свет погашен, без вспышек',
+    check3: 'Этап 3 из 3: свет погашен и вспышки',
+    checked: 'Проверка закончена',
 };
 const NRC_CONDITIONS = 0x22;    // the BDC's answer to the fog outputs while the engine runs (car, 2026-11-15)
 const NRC_PENDING = 0x78;
@@ -95,10 +104,7 @@ class Strobe {
     view() {
         const stopping = this.running && this.stopping;
         let status = stopping ? STATUS.stopping : this.status;
-        if (!stopping) {
-            const speed = this.running ? this._speed() : this.speed;
-            if (speed) status += ' · ' + speed;
-        }
+        if (!this.running && this.speed) status += ' · ' + this.speed;
         return { running: this.running, stopping: stopping, status: status, errors: this.errorText() };
     }
 
@@ -225,25 +231,27 @@ class Strobe {
         const hold = Object.prototype.hasOwnProperty.call(HOLD_MS, o.speed) ? HOLD_MS[o.speed] : HOLD_MS.max;
         const perSide = Number(o.perSide) === 3 ? 3 : 2;
         const seconds = AUTO_OFF_S.indexOf(Number(o.autoOffSec)) >= 0 ? Number(o.autoOffSec) : 30;
-        const both = o.both === true;
+        const check3 = o.check === true;
+        const both = !check3 && o.both === true;
         this.running = true;
         this.stopping = false;
         this.reason = STATUS.off;
         this.failures = {};
         this.status = STATUS.starting;
-        const exp = !both && o.speed === 'exp' && !!this.fire;
-        const timed = !both && o.light === 'high' && hold === 0 && !exp;
+        const exp = !both && !check3 && o.speed === 'exp' && !!this.fire;
+        const timed = !both && !check3 && o.light === 'high' && hold === 0 && !exp;
         this.stats = null;
         this.speed = '';
         this.errors = [];
         this.exp = null;
         this.wantExp = exp;
-        this.used = timed || both ? { timed: true, ch: CHANNEL.high } : light;
+        this.used = timed || both || check3 ? { timed: true, ch: CHANNEL.high } : light;
         this.autoOffMs = seconds * 1000;
         this._arm();
-        this.log('start', { fog: light.fog, channel: light.ch, both: both, timed: timed, exp: exp, hold: hold, perSide: perSide, seconds: seconds });
+        this.log('start', { fog: light.fog, channel: light.ch, check: check3, both: both, timed: timed, exp: exp, hold: hold, perSide: perSide, seconds: seconds });
         // done is set before the first request goes out, so a stop() from inside a send waits for the right run
         this.done = Promise.resolve().then(() => {
+            if (check3) return this._runCheck();
             if (both) return this._runBoth();
             return timed ? this._runTimed(light, perSide) : this._run(light, hold, perSide);
         });
@@ -353,46 +361,103 @@ class Strobe {
         await this._finish();
     }
 
+    /** the extended session on the body controller and both headlights */
+    async _openBoth() {
+        for (const t of [BDC].concat(FLM)) {
+            if (!(await this._req(t, FRAMES.session))) {
+                this._fail(STATUS.refused);
+                break;
+            }
+        }
+    }
+
+    /** every channel but the high beam's, held dark: all() sends each once, keep() renews what is due */
+    _darkness() {
+        // the holds, oldest first; left and right take turns, so each headlight keeps hearing from us
+        const holds = [];
+        FRAMES.otherDark.forEach((frame) => FLM.forEach((target) => holds.push({ target: target, frame: frame, at: 0 })));
+        // sends the oldest hold; a channel the headlight refuses is dropped, silence counts as usual
+        const next = async () => {
+            const h = holds.shift();
+            if (!h) return;
+            const at = this.now();
+            const ok = await this._req(h.target, h.frame);
+            if (!ok && this.last.nrc !== undefined) return;
+            this.failures[h.target] = ok ? 0 : (this.failures[h.target] || 0) + 1;
+            if (this.failures[h.target] >= MAX_FAILURES) this._fail(STATUS.failed);
+            // one that got lost stays first in line: its light is still on
+            if (!ok) { holds.unshift(h); return; }
+            h.at = at;
+            holds.push(h);
+        };
+        return {
+            all: async () => { while (!this.stopping && holds.some((h) => !h.at)) await next(); },
+            keep: async () => {
+                await next();
+                for (let i = holds.length; i > 0 && !this.stopping && this.now() - holds[0].at >= BOTH_RENEW_MS; i--) await next();
+            },
+        };
+    }
+
+    /** one series of flashes on both headlights */
+    async _burst() {
+        for (let i = 0; i < BOTH_FLASHES && !this.stopping; i++) {
+            if (await this._loopReq(BDC, FRAMES.highFlash)) { if (this.stats) this.stats.flashes++; }
+            else if (this.last.nrc !== undefined) this._fail(STATUS.noFlash);
+        }
+    }
+
+    /** the pause after a series; the holds that are due go out inside it */
+    async _pause(dark) {
+        if (this.stopping) return;
+        const from = this.now();
+        if (dark) await dark.keep();
+        const left = BOTH_PAUSE_MS - (this.now() - from);
+        if (left > 0 && !this.stopping) await this.sleep(left);
+    }
+
     /** both headlights flash by the timed high beam, everything else on them is held dark */
     async _runBoth() {
         try {
-            for (const t of [BDC].concat(FLM)) {
-                if (!(await this._req(t, FRAMES.session))) {
-                    this._fail(STATUS.refused);
-                    break;
-                }
-            }
-            // the holds, oldest first; left and right take turns, so each headlight keeps hearing from us
-            const holds = [];
-            FRAMES.otherDark.forEach((frame) => FLM.forEach((target) => holds.push({ target: target, frame: frame, at: 0 })));
-            // sends the oldest hold; a channel the headlight refuses is dropped, silence counts as usual
-            const holdNext = async () => {
-                const h = holds.shift();
-                if (!h) return;
-                const at = this.now();
-                const ok = await this._req(h.target, h.frame);
-                if (!ok && this.last.nrc !== undefined) return;
-                this.failures[h.target] = ok ? 0 : (this.failures[h.target] || 0) + 1;
-                if (this.failures[h.target] >= MAX_FAILURES) this._fail(STATUS.failed);
-                // one that got lost stays first in line: its light is still on
-                if (!ok) { holds.unshift(h); return; }
-                h.at = at;
-                holds.push(h);
-            };
-            while (!this.stopping && holds.some((h) => !h.at)) await holdNext();
+            await this._openBoth();
+            const dark = this._darkness();
+            await dark.all();
             if (!this.stopping) this._begin();
             while (!this.stopping) {
-                for (let i = 0; i < BOTH_FLASHES && !this.stopping; i++) {
-                    if (await this._loopReq(BDC, FRAMES.highFlash)) this.stats.flashes++;
-                    else if (this.last.nrc !== undefined) this._fail(STATUS.noFlash);
-                }
-                if (this.stopping) break;
-                const from = this.now();
-                await holdNext();
-                for (let i = holds.length; i > 0 && !this.stopping && this.now() - holds[0].at >= BOTH_RENEW_MS; i--) await holdNext();
-                const left = BOTH_PAUSE_MS - (this.now() - from);
-                if (left > 0 && !this.stopping) await this.sleep(left);
+                await this._burst();
+                await this._pause(dark);
             }
+        } catch (e) {
+            this.log('loop', { error: String(e && e.message || e) });
+        }
+        await this._finish();
+    }
+
+    /** the fog light check: «both sides» one part at a time */
+    async _runCheck() {
+        const stage = async (status, step) => {
+            if (this.stopping) return;
+            this.status = status;
+            const from = this.now();
+            while (!this.stopping && this.now() - from < CHECK_STAGE_MS) await step();
+        };
+        try {
+            await this._openBoth();
+            await stage(STATUS.check1, async () => { await this._burst(); await this._pause(null); });
+            if (!this.stopping) {
+                this.status = STATUS.check2prep;
+                // the headlights heard nothing during stage 1 and have left the extended session by now
+                await this._openBoth();
+                const dark = this._darkness();
+                await dark.all();
+                await stage(STATUS.check2, async () => {
+                    // the body controller must not drop its session while nothing is flashing
+                    await this._req(BDC, FRAMES.session);
+                    await this._pause(dark);
+                });
+                await stage(STATUS.check3, async () => { await this._burst(); await this._pause(dark); });
+            }
+            if (!this.stopping) this.reason = STATUS.checked;
         } catch (e) {
             this.log('loop', { error: String(e && e.message || e) });
         }

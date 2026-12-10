@@ -9,6 +9,7 @@ const { Diag, replyTo } = require('./kit/diag');
 const { Strobe, TRANSPORT_OK } = require('./strobe');
 
 const STATUS_MS = 500;
+const ERRORS_MS = 3000;     // while running, the error list is rewritten no more often than this
 
 mgu.run({
     async start(ctx) {
@@ -37,14 +38,19 @@ mgu.run({
         const lock = () => Promise.all(['SET_LIGHT', 'SET_SPEED', 'SET_PERSIDE']
             .map((name) => ui.enabled(name, !settings.get('both')))).catch((e) => log.warn('lock: ' + e));
 
-        let shownStatus = null, shownButton = null, shownErrors = null;
+        let shownStatus = null, shownButton = null, shownErrors = null, errorsAt = 0;
         function draw() {
             const v = strobe.view();
             const status = !diag || !diag.p ? 'Канал не готов' : v.status;
             const button = v.running && !v.stopping ? 'Выключить строб' : 'Включить строб';
             const errors = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
             const jobs = [];
-            if (errors !== shownErrors) { shownErrors = errors; jobs.push(ui.text('ERRORS', errors)); }
+            // rewriting texts all the time gets in the way of the button, so failures that pile up wait their turn
+            if (errors !== shownErrors && (!v.running || Date.now() - errorsAt >= ERRORS_MS)) {
+                shownErrors = errors;
+                errorsAt = Date.now();
+                jobs.push(ui.text('ERRORS', errors));
+            }
             if (status !== shownStatus) { shownStatus = status; jobs.push(ui.text('STATUS', status)); }
             if (button !== shownButton) { shownButton = button; jobs.push(ui.text('BTN_TOGGLE', button)); }
             return Promise.all(jobs).catch((e) => log.warn('draw: ' + e));
@@ -72,6 +78,14 @@ mgu.run({
             if (strobe.view().stopping) return null;
             if (strobe.view().running) return halt();
             run();
+            return null;
+        });
+        // runs its three stages once and ends by itself; the big button ends it early
+        ui.onClick('BTN_CHECK', () => {
+            if (!diag || !diag.p || strobe.view().running) return null;
+            wanted = false;     // a settings change must not turn the check into a strobe
+            strobe.start({ check: true, autoOffSec: '60' }).catch((e) => log.error('check', e)).then(draw);
+            draw();
             return null;
         });
         // a new light / speed / count / auto-off while running: restart with it

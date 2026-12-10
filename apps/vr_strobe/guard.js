@@ -3,7 +3,7 @@
  * guard.js - the only frames vr_strobe may send:
  *  - to the headlight modules (FLM2 0x43 left, 0x44 right): the extended session and back, a flash of one LED
  *    channel 1-9 (FLM_KANAL A54B, 100 %, 1 s) and its stop, and the two channels the high beam lights (8 and 4) held dark (0 %, 3 s),
- *    and the low beam held dark (0 %, 5 s), and every channel the high beam doesn't light held dark (0 %, 20 s);
+ *    and the low beam held dark (0 %, 5 s), and every channel (1-15) the high beam doesn't light held dark (0 %, 45 s);
  *  - to the body domain controller (BDC 0x40): the extended session and back, and the front fog light outputs
  *    left / right on or off (LICHT_AUSGANG_DIGITAL_STEUERN E3B5; our BDC wants a trailing 00, checked on the car),
  *    and one timed flash of the high beam, 80 ms, and its end (LEUCHTEN_FUNKTION 2E D542, as idrive7-apps' Ambient).
@@ -39,8 +39,10 @@ const HIGH_DARK = Object.freeze([CHANNEL.high, CHANNEL.ch4].map((ch) => ({ sid: 
 const LOW_DARK = { sid: 0x31, data: [0x01, 0xA5, 0x4B, CHANNEL.low, 0x00, 0x05] };
 
 // «both sides»: everything but the high beam's two channels off, the low beam and the daytime lights first;
-// each comes back by itself 20 s after the last of these
-const OTHER_DARK = Object.freeze([2, 6, 5, 7, 9, 3, 1].map((ch) => ({ sid: 0x31, data: [0x01, 0xA5, 0x4B, ch, 0x00, 0x14] })));
+// each comes back by itself 45 s after the last of these. The unit has 15 channels (idrive7-apps' Ambient reads
+// them all): with only 1-9 held, the outer side sections of the low beam stayed lit (car, G06)
+const OTHER_DARK = Object.freeze([2, 6, 5, 7, 9, 3, 1, 10, 11, 12, 13, 14, 15]
+    .map((ch) => ({ sid: 0x31, data: [0x01, 0xA5, 0x4B, ch, 0x00, 0x2D] })));
 
 const FRAMES = Object.freeze({
     otherDark: OTHER_DARK,
