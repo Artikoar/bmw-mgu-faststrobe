@@ -2,7 +2,7 @@
 /**
  * guard.js - the only frames vr_strobe may send:
  *  - to the headlight modules (FLM2 0x43 left, 0x44 right): the extended session and back, a flash of one LED
- *    channel 1-9 (FLM_KANAL A54B, 100 %, 1 s) and its stop, and the high beam channel held dark (0 %, 2 s);
+ *    channel 1-9 (FLM_KANAL A54B, 100 %, 1 s) and its stop, and the two channels the high beam lights (8 and 4) held dark (0 %, 3 s);
  *  - to the body domain controller (BDC 0x40): the extended session and back, and the front fog light outputs
  *    left / right on or off (LICHT_AUSGANG_DIGITAL_STEUERN E3B5; our BDC wants a trailing 00, checked on the car),
  *    and one timed flash of the high beam, 80 ms, and its end (LEUCHTEN_FUNKTION 2E D542, as idrive7-apps' Ambient).
@@ -30,8 +30,9 @@ function fog(output, on) {
 const HIGH_FLASH = { sid: 0x2E, data: [0xD5, 0x42, 0x00, 0x05, 0x00, 0x08] };
 const HIGH_OFF = { sid: 0x2E, data: [0xD5, 0x42, 0x00, 0x05, 0x00, 0x00] };
 
-// the high beam channel of one headlight at 0 %: that side stays dark while the BDC flashes the other one
-const HIGH_DARK = { sid: 0x31, data: [0x01, 0xA5, 0x4B, CHANNEL.high, 0x00, 0x02] };
+// the high beam of one headlight at 0 %: that side stays dark while the BDC flashes the other one. The BDC's high
+// beam lights channel 8 and the inner section, channel 4 (seen on the car, G06), so both are held
+const HIGH_DARK = Object.freeze([CHANNEL.high, CHANNEL.ch4].map((ch) => ({ sid: 0x31, data: [0x01, 0xA5, 0x4B, ch, 0x00, 0x03] })));
 
 const FRAMES = Object.freeze({
     highDark: HIGH_DARK,
@@ -45,7 +46,7 @@ const FRAMES = Object.freeze({
 });
 
 const SESSIONS = [FRAMES.session, FRAMES.normal];
-const FLM_LIST = SESSIONS.concat([FRAMES.stop, HIGH_DARK], ALLOWED_CHANNELS.map(flash));
+const FLM_LIST = SESSIONS.concat([FRAMES.stop], HIGH_DARK, ALLOWED_CHANNELS.map(flash));
 const BDC_LIST = SESSIONS.concat([fog(0x0B, true), fog(0x0B, false), fog(0x0C, true), fog(0x0C, false), HIGH_FLASH, HIGH_OFF]);
 
 function same(a, b) {

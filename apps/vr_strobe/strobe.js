@@ -6,7 +6,7 @@
  * that wait is the flash. Speed «mid» / «slow» add a hold after «on» and after «off».
  * The high beam at speed «max» is different: one request is one whole flash, the body controller times it and
  * switches it off itself (as Ambient in idrive7-apps), so it flashes about twice as often. That function is both
- * sides at once, so the headlight that has to stay dark gets its high beam channel held at 0 %: N flashes show on
+ * sides at once, so the headlight that has to stay dark gets its high beam channels held at 0 %: N flashes show on
  * one side, then the hold moves over. A module refusing either request puts the run back on the on / off way.
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
@@ -23,7 +23,7 @@ const LIGHTS = {
 Object.keys(CHANNEL).forEach((k) => { LIGHTS[k] = { fog: false, ch: CHANNEL[k] }; });
 const HOLD_MS = { max: 0, mid: 150, slow: 400 };
 const MAX_FAILURES = 3;
-const RENEW_MS = 1000;          // timed high beam: the dark side's hold lasts 2 s, sent again when this old
+const RENEW_MS = 2000;          // timed high beam: the dark side's hold lasts 3 s, sent again when this old
 const STATUS = {
     off: 'Выключен',
     stopping: 'Выключается…',
@@ -153,6 +153,10 @@ class Strobe {
             }
             if (!this.stopping) this.status = STATUS.on;
             const going = () => !this.stopping && !refused;
+            const darken = async (target) => {
+                for (const f of FRAMES.highDark) if (!going() || !(await ask(target, f))) return false;
+                return true;
+            };
             let side = 0, held = null, heldAt = 0, flashes = 0;
             // one request at a time, and no flash until the other side is known to be dark: a lost «dark» would
             // flash both headlights
@@ -161,7 +165,7 @@ class Strobe {
                 const switching = held !== other;
                 if (switching || this.now() - heldAt >= RENEW_MS) {
                     const at = this.now();
-                    if (!(await ask(other, FRAMES.highDark))) continue;
+                    if (!(await darken(other))) continue;
                     held = other;
                     heldAt = at;
                     if (switching) {
