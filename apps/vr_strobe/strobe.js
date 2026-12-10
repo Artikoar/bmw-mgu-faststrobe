@@ -8,6 +8,7 @@
  * switches it off itself (as Ambient in idrive7-apps), so it flashes about twice as often. That function is both
  * sides at once, so the headlight that has to stay dark gets its high beam channels held at 0 %: N flashes show on
  * one side, then the hold moves over. A module refusing either request puts the run back on the on / off way.
+ * The low beam of both headlights is held off meanwhile; the «stop» at the end gives it back to the car.
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
  */
@@ -24,6 +25,7 @@ Object.keys(CHANNEL).forEach((k) => { LIGHTS[k] = { fog: false, ch: CHANNEL[k] }
 const HOLD_MS = { max: 0, mid: 150, slow: 400 };
 const MAX_FAILURES = 3;
 const RENEW_MS = 2000;          // timed high beam: the dark side's hold lasts 3 s, sent again when this old
+const LOW_RENEW_MS = 3000;      // timed high beam: the low beam's hold lasts 5 s, sent again when this old
 const STATUS = {
     off: 'Выключен',
     stopping: 'Выключается…',
@@ -157,12 +159,22 @@ class Strobe {
                 for (const f of FRAMES.highDark) if (!going() || !(await ask(target, f))) return false;
                 return true;
             };
+            // when each headlight last got «low beam off»; a «stop» lets go of every channel, so it is forgotten then
+            const lowAt = {};
+            const keepLow = async (target) => {
+                const at = this.now();
+                if (!going() || (lowAt[target] !== undefined && at - lowAt[target] < LOW_RENEW_MS)) return;
+                // not counted: a car that won't hold the low beam still gets its strobe
+                if (await this._req(target, FRAMES.lowDark)) lowAt[target] = at;
+            };
             let side = 0, held = null, heldAt = 0, flashes = 0;
             // one request at a time, and no flash until the other side is known to be dark: a lost «dark» would
             // flash both headlights
             while (going()) {
                 const other = FLM[1 - side];
                 const switching = held !== other;
+                // before the check of the dark side's hold below: these requests take time too
+                if (!switching) for (const t of FLM) await keepLow(t);
                 if (switching || this.now() - heldAt >= RENEW_MS) {
                     const at = this.now();
                     if (!(await darken(other))) continue;
@@ -171,6 +183,8 @@ class Strobe {
                     if (switching) {
                         // the side about to flash was the dark one until now: let it go
                         while (going() && !(await ask(FLM[side], FRAMES.stop)));
+                        delete lowAt[FLM[side]];
+                        await keepLow(FLM[side]);
                         // on a slow link the hold may be old again by now: the check above renews it
                         continue;
                     }
