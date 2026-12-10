@@ -15,8 +15,8 @@
  * short pause, with every other channel held dark; the pause is where those holds are sent again, one at a time.
  * After a run the status line says how many requests and flashes a second got through. Not during it: a line that
  * changes twice a second keeps rewriting the screen's texts, the likely reason presses of the button got lost (car).
- * The fog light check takes «both sides» apart, to see what makes the car light its fog lights: flashes alone, then
- * everything held dark without flashes, then both; the status line says which one is on.
+ * The channel check finds what stays lit: it reads which channels of each headlight are on, holds them dark as
+ * «both sides» does, reads again, and shows both lists.
  * Every request that fails is put into words for the screen (errorText()).
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
@@ -42,10 +42,10 @@ const BOTH_FLASHES = 3;         // «both sides»: this many flashes, then the p
 const BOTH_PAUSE_MS = 600;
 const BOTH_RENEW_MS = 38000;    // «both sides»: a hold lasts 45 s; one this old is sent again without waiting its turn
 const AUTO_OFF_S = [5, 10, 15, 30, 60];
-const CHECK_STAGE_MS = 8000;
+const SCAN_LOOK_MS = 8000;        // the channel check: how long the dark stays for a look at the headlights
 const TRANSPORT_OK = ['NO_ERROR', 'REQUEST_PENDING', '0', '1'];
 const MODULE = { [BDC]: 'Блок кузова', [FLM[0]]: 'Левая фара', [FLM[1]]: 'Правая фара' };
-const SERVICE = { 0x10: 'тестовый режим', 0x2E: 'мигнуть дальним', 0x2F: 'туманка', 0x31: 'канал фары' };
+const SERVICE = { 0x10: 'тестовый режим', 0x22: 'чтение каналов', 0x2E: 'мигнуть дальним', 0x2F: 'туманка', 0x31: 'канал фары' };
 const REFUSAL = {
     0x10: 'отказ без объяснения', 0x11: 'команда не поддерживается', 0x12: 'такой вариант команды не поддерживается',
     0x13: 'неверная длина команды', 0x21: 'блок занят', 0x22: 'сейчас нельзя, условия не те',
@@ -61,14 +61,23 @@ const STATUS = {
     refused: 'Фары не перешли в тестовый режим',
     engine: 'Туманки работают только при заглушенном двигателе',
     noFlash: 'Машина не принимает быстрый дальний',
-    check1: 'Этап 1 из 3: только вспышки',
-    check2prep: 'Этап 2 из 3: гашу свет…',
-    check2: 'Этап 2 из 3: свет погашен, без вспышек',
-    check3: 'Этап 3 из 3: свет погашен и вспышки',
-    checked: 'Проверка закончена',
+    scan: 'Проверяю каналы фар…',
+    look: 'Смотрите на фары: что ещё горит?',
+    scanned: 'Проверка закончена',
 };
 const NRC_CONDITIONS = 0x22;    // the BDC's answer to the fog outputs while the engine runs (car, 2026-11-15)
 const NRC_PENDING = 0x78;
+
+/** the lit channels in a 22 D6DB answer, in words */
+function litChannels(reply) {
+    if (!reply || reply.length < 3 + 5 * 15) return 'не удалось прочитать';
+    const lit = [];
+    for (let i = 0; i < 15; i++) {
+        const pwm = reply[3 + 5 * i], mA = (reply[4 + 5 * i] << 8) | reply[5 + 5 * i];
+        if (pwm && mA) lit.push((i + 1) + ' (' + pwm + ' %, ' + mA + ' мА)');
+    }
+    return lit.join(', ') || 'ничего';
+}
 
 /** why a request failed, in words: the module's refusal code, else the reason the link gave */
 function why(r) {
@@ -95,6 +104,7 @@ class Strobe {
         this.used = null;
         this.last = {};
         this.errors = [];
+        this.report = '';               // what the channel check found
         this.exp = null;
         this.stats = null;              // requests and flashes since the flashing began
         this.speed = '';                // the same of the last run, in words
@@ -105,7 +115,7 @@ class Strobe {
         const stopping = this.running && this.stopping;
         let status = stopping ? STATUS.stopping : this.status;
         if (!this.running && this.speed) status += ' · ' + this.speed;
-        return { running: this.running, stopping: stopping, status: status, errors: this.errorText() };
+        return { running: this.running, stopping: stopping, status: status, errors: this.errorText(), report: this.report };
     }
 
     _speed() {
@@ -231,27 +241,30 @@ class Strobe {
         const hold = Object.prototype.hasOwnProperty.call(HOLD_MS, o.speed) ? HOLD_MS[o.speed] : HOLD_MS.max;
         const perSide = Number(o.perSide) === 3 ? 3 : 2;
         const seconds = AUTO_OFF_S.indexOf(Number(o.autoOffSec)) >= 0 ? Number(o.autoOffSec) : 30;
-        const check3 = o.check === true;
-        const both = !check3 && o.both === true;
+        const scan = o.scan === true;
+        const both = !scan && o.both === true;
         this.running = true;
         this.stopping = false;
         this.reason = STATUS.off;
         this.failures = {};
         this.status = STATUS.starting;
-        const exp = !both && !check3 && o.speed === 'exp' && !!this.fire;
-        const timed = !both && !check3 && o.light === 'high' && hold === 0 && !exp;
+        const exp = !both && !scan && o.speed === 'exp' && !!this.fire;
+        const timed = !both && !scan && o.light === 'high' && hold === 0 && !exp;
         this.stats = null;
         this.speed = '';
         this.errors = [];
         this.exp = null;
         this.wantExp = exp;
-        this.used = timed || both || check3 ? { timed: true, ch: CHANNEL.high } : light;
+        this.used = timed || both ? { timed: true, ch: CHANNEL.high } : light;
+        // the check touches the headlights only
+        if (scan) this.used = { ch: CHANNEL.high };
+        this.report = '';
         this.autoOffMs = seconds * 1000;
         this._arm();
-        this.log('start', { fog: light.fog, channel: light.ch, check: check3, both: both, timed: timed, exp: exp, hold: hold, perSide: perSide, seconds: seconds });
+        this.log('start', { fog: light.fog, channel: light.ch, scan: scan, both: both, timed: timed, exp: exp, hold: hold, perSide: perSide, seconds: seconds });
         // done is set before the first request goes out, so a stop() from inside a send waits for the right run
         this.done = Promise.resolve().then(() => {
-            if (check3) return this._runCheck();
+            if (scan) return this._runScan();
             if (both) return this._runBoth();
             return timed ? this._runTimed(light, perSide) : this._run(light, hold, perSide);
         });
@@ -433,31 +446,34 @@ class Strobe {
         await this._finish();
     }
 
-    /** the fog light check: «both sides» one part at a time */
-    async _runCheck() {
-        const stage = async (status, step) => {
-            if (this.stopping) return;
-            this.status = status;
-            const from = this.now();
-            while (!this.stopping && this.now() - from < CHECK_STAGE_MS) await step();
+    /** the channel check: what is lit now, and what still is with everything held dark */
+    async _runScan() {
+        const names = ['Левая', 'Правая'];
+        const read = async (title) => {
+            const lines = [title];
+            for (let i = 0; i < FLM.length && !this.stopping; i++) {
+                const ok = await this._req(FLM[i], FRAMES.channels);
+                lines.push(names[i] + ': ' + litChannels(ok ? this.last.reply : null));
+            }
+            this.report += (this.report ? '\n' : '') + lines.join('\n');
+            this.log('channels', { title: title, lines: lines.slice(1) });
         };
         try {
-            await this._openBoth();
-            await stage(STATUS.check1, async () => { await this._burst(); await this._pause(null); });
-            if (!this.stopping) {
-                this.status = STATUS.check2prep;
-                // the headlights heard nothing during stage 1 and have left the extended session by now
-                await this._openBoth();
-                const dark = this._darkness();
-                await dark.all();
-                await stage(STATUS.check2, async () => {
-                    // the body controller must not drop its session while nothing is flashing
-                    await this._req(BDC, FRAMES.session);
-                    await this._pause(dark);
-                });
-                await stage(STATUS.check3, async () => { await this._burst(); await this._pause(dark); });
+            this.status = STATUS.scan;
+            for (const t of FLM) {
+                if (!(await this._req(t, FRAMES.session))) {
+                    this._fail(STATUS.refused);
+                    break;
+                }
             }
-            if (!this.stopping) this.reason = STATUS.checked;
+            if (!this.stopping) await read('Горело до гашения:');
+            const dark = this._darkness();
+            await dark.all();
+            if (!this.stopping) await read('Горит после гашения:');
+            if (!this.stopping) this.status = STATUS.look;
+            const from = this.now();
+            while (!this.stopping && this.now() - from < SCAN_LOOK_MS) await this._pause(dark);
+            if (!this.stopping) this.reason = STATUS.scanned;
         } catch (e) {
             this.log('loop', { error: String(e && e.message || e) });
         }

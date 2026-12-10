@@ -43,7 +43,9 @@ mgu.run({
             const v = strobe.view();
             const status = !diag || !diag.p ? 'Канал не готов' : v.status;
             const button = v.running && !v.stopping ? 'Выключить строб' : 'Включить строб';
-            const errors = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
+            const failures = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
+            // what the channel check found goes above them
+            const errors = v.report ? v.report + '\n' + failures : failures;
             const jobs = [];
             // rewriting texts all the time gets in the way of the button, so failures that pile up wait their turn
             if (errors !== shownErrors && (!v.running || Date.now() - errorsAt >= ERRORS_MS)) {
@@ -80,11 +82,11 @@ mgu.run({
             run();
             return null;
         });
-        // runs its three stages once and ends by itself; the big button ends it early
+        // runs once and ends by itself; the big button ends it early
         ui.onClick('BTN_CHECK', () => {
             if (!diag || !diag.p || strobe.view().running) return null;
             wanted = false;     // a settings change must not turn the check into a strobe
-            strobe.start({ check: true, autoOffSec: '60' }).catch((e) => log.error('check', e)).then(draw);
+            strobe.start({ scan: true, autoOffSec: '60' }).catch((e) => log.error('check', e)).then(draw);
             draw();
             return null;
         });
