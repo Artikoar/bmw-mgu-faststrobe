@@ -6,7 +6,7 @@
  */
 const mgu = require('./kit/mgu');
 const { Diag, replyTo } = require('./kit/diag');
-const { Strobe } = require('./strobe');
+const { Strobe, TRANSPORT_OK } = require('./strobe');
 
 const STATUS_MS = 500;
 
@@ -22,18 +22,26 @@ mgu.run({
                         : { ok: false, nrc: reply ? reply[2] : undefined,
                             reason: reply ? 'отказ 0x' + (reply[2] || 0).toString(16) : 'нет ответа' }));
             },
+            fire: (target, sid, data) => {
+                if (!diag || !diag.p) return Promise.resolve({ ok: false, reason: 'канал не готов' });
+                return diag.send(target, sid, data, { retryBaseMs: 20, maxRetries: 6, callTimeoutMs: 1500 })
+                    .then((v) => (TRANSPORT_OK.indexOf(v) >= 0 ? { ok: true }
+                        : { ok: false, reason: 'головное устройство не приняло (' + v + ')' }));
+            },
             sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
             log: (event, d) => log.info('strobe ' + event + ' ' + JSON.stringify(d)),
         });
         const options = () => ({ light: settings.get('light'), speed: settings.get('speed'), perSide: settings.get('perSide'),
             autoOffMin: settings.get('autoOffMin') });
 
-        let shownStatus = null, shownButton = null;
+        let shownStatus = null, shownButton = null, shownErrors = null;
         function draw() {
             const v = strobe.view();
             const status = !diag || !diag.p ? 'Канал не готов' : v.status;
             const button = v.running && !v.stopping ? 'Выключить строб' : 'Включить строб';
+            const errors = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
             const jobs = [];
+            if (errors !== shownErrors) { shownErrors = errors; jobs.push(ui.text('ERRORS', errors)); }
             if (status !== shownStatus) { shownStatus = status; jobs.push(ui.text('STATUS', status)); }
             if (button !== shownButton) { shownButton = button; jobs.push(ui.text('BTN_TOGGLE', button)); }
             return Promise.all(jobs).catch((e) => log.warn('draw: ' + e));
@@ -72,7 +80,7 @@ mgu.run({
         let timer = null;
         ui.onVisible((name, v) => {
             if (name !== 'MAIN') return;
-            if (v && timer === null) { shownStatus = shownButton = null; draw(); timer = setInterval(draw, STATUS_MS); }
+            if (v && timer === null) { shownStatus = shownButton = shownErrors = null; draw(); timer = setInterval(draw, STATUS_MS); }
             if (!v && timer !== null) { clearInterval(timer); timer = null; }
         });
         process.once('SIGTERM', () => {
@@ -87,6 +95,9 @@ mgu.run({
         new Diag(ctx.signals, log).init().then((d) => {
             d.quiet = true;           // a request every ~200 ms while running: the app logs its own lines
             diag = d;
+            d.on('frame', (f) => strobe.reply(f.ecu, f.uds));
+            d.on('tasError', (e) => strobe.note('Головное устройство: ' + e));
+            d.on('tasReject', (code) => strobe.note('Головное устройство отклонило команду (код ' + code + ')'));
             draw();
         }).catch((e) => log.warn('diag: ' + e));
     },

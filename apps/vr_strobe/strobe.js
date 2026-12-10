@@ -9,6 +9,9 @@
  * sides at once, so the headlight that has to stay dark gets its high beam channels held at 0 %: N flashes show on
  * one side, then the hold moves over. A module refusing either request puts the run back on the on / off way.
  * The low beam of both headlights is held off meanwhile; the «stop» at the end gives it back to the car.
+ * Speed «exp» is the on / off way without waiting for the module's answer: the next request goes out as soon as the
+ * head unit has taken the last one. Answers are watched as they come in (reply()).
+ * Every request that fails is put into words for the screen (errorText()).
  * Stops on stop(), the auto-off timer, three failed requests in a row or a refused session; then everything that
  * was used gets «off» and the default session back. Every frame goes through guard.check().
  */
@@ -26,6 +29,17 @@ const HOLD_MS = { max: 0, mid: 150, slow: 400 };
 const MAX_FAILURES = 3;
 const RENEW_MS = 2000;          // timed high beam: the dark side's hold lasts 3 s, sent again when this old
 const LOW_RENEW_MS = 3000;      // timed high beam: the low beam's hold lasts 5 s, sent again when this old
+const EXP_GAP_MS = 80;          // «exp»: the shortest time between two requests, so a flash is long enough to see
+const EXP_LIMIT = 15;           // «exp»: this many requests unanswered, or refused in a row, by one module end it
+const ERRORS_SHOWN = 4;
+const TRANSPORT_OK = ['NO_ERROR', 'REQUEST_PENDING', '0', '1'];
+const MODULE = { [BDC]: 'Блок кузова', [FLM[0]]: 'Левая фара', [FLM[1]]: 'Правая фара' };
+const SERVICE = { 0x10: 'тестовый режим', 0x2E: 'мигнуть дальним', 0x2F: 'туманка', 0x31: 'канал фары' };
+const REFUSAL = {
+    0x10: 'отказ без объяснения', 0x11: 'команда не поддерживается', 0x12: 'такой вариант команды не поддерживается',
+    0x13: 'неверная длина команды', 0x21: 'блок занят', 0x22: 'сейчас нельзя, условия не те',
+    0x31: 'недопустимое значение', 0x33: 'доступ запрещён', 0x7E: 'недоступно в этом режиме', 0x7F: 'недоступно в этом режиме',
+};
 const STATUS = {
     off: 'Выключен',
     stopping: 'Выключается…',
@@ -37,10 +51,20 @@ const STATUS = {
     engine: 'Туманки работают только при заглушенном двигателе',
 };
 const NRC_CONDITIONS = 0x22;    // the BDC's answer to the fog outputs while the engine runs (car, 2026-11-15)
+const NRC_PENDING = 0x78;
+
+/** why a request failed, in words: the module's refusal code, else the reason the link gave */
+function why(r) {
+    if (r && r.nrc !== undefined) {
+        return (REFUSAL[r.nrc] || 'отказ') + ' (код 0x' + ('0' + r.nrc.toString(16)).slice(-2).toUpperCase() + ')';
+    }
+    return (r && r.reason) || 'нет ответа';
+}
 
 class Strobe {
     constructor(o) {
         this.send = o.send;
+        this.fire = o.fire;             // sends without waiting for the answer; only «exp» uses it
         this.sleep = o.sleep;
         this.now = o.now || Date.now;
         this.setTimeout = o.setTimeout || setTimeout;
@@ -53,26 +77,105 @@ class Strobe {
         this.timer = null;
         this.used = null;
         this.last = {};
+        this.errors = [];
+        this.exp = null;
         this.done = Promise.resolve();
     }
 
     view() {
         const stopping = this.running && this.stopping;
-        return { running: this.running, stopping: stopping, status: stopping ? STATUS.stopping : this.status };
+        let status = stopping ? STATUS.stopping : this.status;
+        const e = this.exp;
+        if (e && !stopping && this.running && status === STATUS.on) {
+            const seconds = (this.now() - e.since) / 1000;
+            if (seconds >= 1) status += ' · ' + (e.sent / seconds).toFixed(1) + ' команд/с';
+        }
+        return { running: this.running, stopping: stopping, status: status, errors: this.errorText() };
+    }
+
+    /** the last few different failures, newest first */
+    errorText() {
+        return this.errors.map((e) => e.text + (e.count > 1 ? ' ×' + e.count : '')).join('\n');
+    }
+
+    note(text) {
+        const i = this.errors.findIndex((e) => e.text === text);
+        const count = i < 0 ? 1 : this.errors.splice(i, 1)[0].count + 1;
+        this.errors.unshift({ text: text, count: count });
+        if (this.errors.length > ERRORS_SHOWN) this.errors.pop();
+    }
+
+    _noteRequest(target, sid, r) {
+        this.note((MODULE[target] || 'Блок') + ', ' + (SERVICE[sid] || 'команда') + ': ' + why(r));
+    }
+
+    _fail(reason) {
+        if (this.stopping) return;
+        this.stopping = true;
+        this.reason = reason;
     }
 
     /** one guarded request; true when the module answered it positively (the last answer stays in this.last) */
     _req(target, frame) {
         check(target, frame.sid, frame.data);
         return Promise.resolve(this.send(target, frame.sid, frame.data)).then(
-            (r) => { this.last = r || {}; return !!(r && r.ok); },
-            (e) => { this.last = {}; this.log('send', { error: String(e && e.message || e) }); return false; });
+            (r) => {
+                this.last = r || {};
+                if (!(r && r.ok)) this._noteRequest(target, frame.sid, r);
+                return !!(r && r.ok);
+            },
+            (e) => {
+                const error = String(e && e.message || e);
+                this.last = {};
+                this._noteRequest(target, frame.sid, { reason: error });
+                this.log('send', { error: error });
+                return false;
+            });
+    }
+
+    /** «exp»: hand one request to the head unit and go on; true when it took it */
+    async _fire(target, frame) {
+        check(target, frame.sid, frame.data);
+        const e = this.exp;
+        let r;
+        try {
+            r = await this.fire(target, frame.sid, frame.data);
+        } catch (err) {
+            r = { ok: false, reason: String(err && err.message || err) };
+        }
+        const ok = !!(r && r.ok);
+        if (ok) {
+            e.sent++;
+            e.unanswered[target] = (e.unanswered[target] || 0) + 1;
+            if (e.unanswered[target] > EXP_LIMIT) {
+                this.note((MODULE[target] || 'Блок') + ': ' + EXP_LIMIT + ' команд подряд без ответа');
+                this._fail(STATUS.failed);
+            }
+        } else {
+            this._noteRequest(target, frame.sid, r);
+        }
+        this.last = r || {};
+        await this.sleep(EXP_GAP_MS);
+        return ok;
+    }
+
+    /** an answer from a module, whenever it arrives; only «exp» needs them here */
+    reply(target, uds) {
+        const e = this.exp;
+        if (!e || !this.running || !MODULE[target] || !uds || !uds.length) return;
+        e.unanswered[target] = 0;
+        if (uds[0] !== 0x7F) { e.refused[target] = 0; return; }
+        if (uds[2] === NRC_PENDING || this.stopping) return;
+        this._noteRequest(target, uds[1], { nrc: uds[2] });
+        if (target === BDC && uds[1] === 0x2F && uds[2] === NRC_CONDITIONS) { this._fail(STATUS.engine); return; }
+        e.refused[target] = (e.refused[target] || 0) + 1;
+        if (e.refused[target] >= EXP_LIMIT) this._fail(STATUS.failed);
     }
 
     /** a request inside the loop: counts failures per module, three in a row from one module end the strobe
      *  (in fog + headlight modes the other module's answers must not hide a silent one) */
     async _loopReq(target, frame) {
-        const ok = await this._req(target, frame);
+        const ok = this.exp ? await this._fire(target, frame) : await this._req(target, frame);
         if (!ok && target === BDC && frame.sid === 0x2F && this.last.nrc === NRC_CONDITIONS && !this.stopping) {
             this.stopping = true;
             this.reason = STATUS.engine;
@@ -98,10 +201,14 @@ class Strobe {
         this.reason = STATUS.off;
         this.failures = {};
         this.status = STATUS.starting;
-        const timed = o.light === 'high' && hold === 0;
+        const exp = o.speed === 'exp' && !!this.fire;
+        const timed = o.light === 'high' && hold === 0 && !exp;
+        this.errors = [];
+        this.exp = null;
+        this.wantExp = exp;
         this.used = timed ? { timed: true, ch: light.ch } : light;
         this.timer = this.setTimeout(() => { this.stop(STATUS.auto); }, minutes * 60000);
-        this.log('start', { fog: light.fog, channel: light.ch, timed: timed, hold: hold, perSide: perSide, minutes: minutes });
+        this.log('start', { fog: light.fog, channel: light.ch, timed: timed, exp: exp, hold: hold, perSide: perSide, minutes: minutes });
         // done is set before the first request goes out, so a stop() from inside a send waits for the right run
         this.done = Promise.resolve().then(() => (timed ? this._runTimed(light, perSide) : this._run(light, hold, perSide)));
         return this.done;
@@ -117,7 +224,10 @@ class Strobe {
                     break;
                 }
             }
-            if (!this.stopping) this.status = STATUS.on;
+            if (!this.stopping) {
+                this.status = STATUS.on;
+                if (this.wantExp) this.exp = { since: this.now(), sent: 0, unanswered: {}, refused: {} };
+            }
             while (!this.stopping) {
                 for (let side = 0; side < 2 && !this.stopping; side++) {
                     for (let i = 0; i < perSide && !this.stopping; i++) {
@@ -217,6 +327,10 @@ class Strobe {
         this.clearTimeout(this.timer);
         this.timer = null;
         const used = this.used || LIGHTS.fog;
+        if (this.exp) {
+            this.exp = null;
+            await this.sleep(300);      // let the answers still on their way arrive before «off» waits for its own
+        }
         if (used.timed) {
             await this._req(BDC, FRAMES.highOff);
             await this._req(BDC, FRAMES.normal);
@@ -245,4 +359,4 @@ class Strobe {
     }
 }
 
-module.exports = { Strobe, STATUS, LIGHTS };
+module.exports = { Strobe, STATUS, LIGHTS, TRANSPORT_OK };
