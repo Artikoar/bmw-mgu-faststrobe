@@ -222,14 +222,16 @@ def build_ui(spec, language='en'):
                 'Text1stRow': {'value': credit_title, 'type': 'StringId'},
                 'Text2ndRow': {'value': credit_link, 'type': 'StringId'},
             }]))
-        # the project's own credit, last row
-        repo_title, repo_link = sid(app, 'REPO_CREDITS_TITLE'), sid(app, 'REPO_CREDITS_LINK')
-        strings[repo_title] = 'iDrive 7 custom apps'
-        strings[repo_link] = 'GitHub cauliflowermossgrape · github.com/cauliflowermossgrape/idrive7-apps'
-        items.append(comp('tworow', 'REPO_CREDITS', rows=[{
-            'Text1stRow': {'value': repo_title, 'type': 'StringId'},
-            'Text2ndRow': {'value': repo_link, 'type': 'StringId'},
-        }]))
+        # the project's own credits, last rows: who made this one, then what it is based on
+        for name, title, link in (
+                ('REPO_CREDITS', 'Artikoar — ART505', 'GitHub · github.com/Artikoar/bmw-mgu-faststrobe'),
+                ('REPO_BASED', 'Основано на iDrive 7 custom apps', 'github.com/cauliflowermossgrape/idrive7-apps')):
+            title_id, link_id = sid(app, name + '_TITLE'), sid(app, name + '_LINK')
+            strings[title_id], strings[link_id] = title, link
+            items.append(comp('tworow', name, rows=[{
+                'Text1stRow': {'value': title_id, 'type': 'StringId'},
+                'Text2ndRow': {'value': link_id, 'type': 'StringId'},
+            }]))
 
     for scr in screens:
         cid = nid()

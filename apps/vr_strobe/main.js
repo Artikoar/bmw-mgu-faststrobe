@@ -1,7 +1,7 @@
 'use strict';
 /*
- * vr_strobe - «Строб»: the left side (fog light and / or headlight) flashes, then the right one, until the button, the
- * auto-off or an exit. The loop is strobe.js, the frames guard.js; here only the kit: the menu, the settings and
+ * vr_strobe - «Строб»: the left side (fog light and / or headlight) flashes, then the right one (or, switched so,
+ * both headlights together), until the button, the auto-off or an exit. The loop is strobe.js, the frames guard.js; here only the kit: the menu, the settings and
  * the diagnostic link (TASU: one request at a time, every request waits for its own answer).
  */
 const mgu = require('./kit/mgu');
@@ -31,8 +31,11 @@ mgu.run({
             sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
             log: (event, d) => log.info('strobe ' + event + ' ' + JSON.stringify(d)),
         });
-        const options = () => ({ light: settings.get('light'), speed: settings.get('speed'), perSide: settings.get('perSide'),
-            autoOffMin: settings.get('autoOffMin') });
+        const options = () => ({ both: !!settings.get('both'), light: settings.get('light'), speed: settings.get('speed'),
+            perSide: settings.get('perSide'), autoOffSec: settings.get('autoOffSec') });
+        // «both sides» has its own light, speed and count: those three are greyed out while it is on
+        const lock = () => Promise.all(['SET_LIGHT', 'SET_SPEED', 'SET_PERSIDE']
+            .map((name) => ui.enabled(name, !settings.get('both')))).catch((e) => log.warn('lock: ' + e));
 
         let shownStatus = null, shownButton = null, shownErrors = null;
         function draw() {
@@ -73,6 +76,7 @@ mgu.run({
         });
         // a new light / speed / count / auto-off while running: restart with it
         settings.onChange(() => {
+            lock();
             if (!wanted || restarting || !strobe.view().running || strobe.stopping) return;
             restarting = true;
             strobe.stop().then(() => { restarting = false; if (wanted) run(); else draw(); });
@@ -80,7 +84,7 @@ mgu.run({
         let timer = null;
         ui.onVisible((name, v) => {
             if (name !== 'MAIN') return;
-            if (v && timer === null) { shownStatus = shownButton = shownErrors = null; draw(); timer = setInterval(draw, STATUS_MS); }
+            if (v && timer === null) { shownStatus = shownButton = shownErrors = null; lock(); draw(); timer = setInterval(draw, STATUS_MS); }
             if (!v && timer !== null) { clearInterval(timer); timer = null; }
         });
         process.once('SIGTERM', () => {
@@ -90,6 +94,7 @@ mgu.run({
         });
         // MainApp's own shutdown: the kit exits 200 ms later without a SIGTERM; start the stop (fog off first)
         ctx.app.on('shutdown', () => { wanted = false; strobe.stop(); });
+        lock();
         draw();
 
         new Diag(ctx.signals, log).init().then((d) => {
