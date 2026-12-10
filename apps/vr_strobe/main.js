@@ -39,13 +39,16 @@ mgu.run({
             .map((name) => ui.enabled(name, !settings.get('both')))).catch((e) => log.warn('lock: ' + e));
 
         let shownStatus = null, shownButton = null, shownErrors = null, errorsAt = 0;
+        let shownCheck = null, shownCheckStatus = null, shownReport = null;
+        let checking = false;       // the channel check is what runs now
         function draw() {
             const v = strobe.view();
             const status = !diag || !diag.p ? 'Канал не готов' : v.status;
             const button = v.running && !v.stopping ? 'Выключить строб' : 'Включить строб';
-            const failures = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
-            // what the channel check found goes above them
-            const errors = v.report ? v.report + '\n' + failures : failures;
+            const errors = v.errors ? 'Ошибки:\n' + v.errors : 'Ошибок нет';
+            // the «Отладка» screen: what the channel check found, with the failures under it
+            const check = checking && v.running ? 'Прервать проверку' : 'Проверить каналы фар';
+            const report = v.report ? v.report + '\n' + errors : errors;
             const jobs = [];
             // rewriting texts all the time gets in the way of the button, so failures that pile up wait their turn
             if (errors !== shownErrors && (!v.running || Date.now() - errorsAt >= ERRORS_MS)) {
@@ -55,6 +58,9 @@ mgu.run({
             }
             if (status !== shownStatus) { shownStatus = status; jobs.push(ui.text('STATUS', status)); }
             if (button !== shownButton) { shownButton = button; jobs.push(ui.text('BTN_TOGGLE', button)); }
+            if (check !== shownCheck) { shownCheck = check; jobs.push(ui.text('BTN_CHECK', check)); }
+            if (status !== shownCheckStatus) { shownCheckStatus = status; jobs.push(ui.text('CHECK_STATUS', status)); }
+            if (report !== shownReport) { shownReport = report; jobs.push(ui.text('REPORT', report)); }
             return Promise.all(jobs).catch((e) => log.warn('draw: ' + e));
         }
         // wanted: the user's last word (button / shutdown). A settings change restarts only a strobe still wanted,
@@ -62,6 +68,7 @@ mgu.run({
         let wanted = false, restarting = false;
         function run() {
             wanted = true;
+            checking = false;
             const p = strobe.start(options()).catch((e) => log.error('strobe', e))
                 .then(() => { if (!restarting) wanted = false; }).then(draw);
             draw();
@@ -82,10 +89,14 @@ mgu.run({
             run();
             return null;
         });
-        // runs once and ends by itself; the big button ends it early
+        ui.onClick('BTN_DEBUG', () => ui.open('DEBUG'));
+        // runs once and ends by itself; a second press ends it early
         ui.onClick('BTN_CHECK', () => {
-            if (!diag || !diag.p || strobe.view().running) return null;
+            if (!diag || !diag.p || strobe.view().stopping) return null;
+            // while the strobe itself runs, this button leaves it alone
+            if (strobe.view().running) return checking ? halt() : null;
             wanted = false;     // a settings change must not turn the check into a strobe
+            checking = true;
             strobe.start({ scan: true, autoOffSec: '60' }).catch((e) => log.error('check', e)).then(draw);
             draw();
             return null;
@@ -98,10 +109,20 @@ mgu.run({
             strobe.stop().then(() => { restarting = false; if (wanted) run(); else draw(); });
         });
         let timer = null;
+        const open = new Set();     // our screens now showing
         ui.onVisible((name, v) => {
-            if (name !== 'MAIN') return;
-            if (v && timer === null) { shownStatus = shownButton = shownErrors = null; lock(); draw(); timer = setInterval(draw, STATUS_MS); }
-            if (!v && timer !== null) { clearInterval(timer); timer = null; }
+            if (name !== 'MAIN' && name !== 'DEBUG') return;
+            if (v) {
+                open.add(name);
+                // a screen that comes back gets all its texts again
+                shownStatus = shownButton = shownErrors = shownCheck = shownCheckStatus = shownReport = null;
+                if (name === 'MAIN') lock();
+                draw();
+                if (timer === null) timer = setInterval(draw, STATUS_MS);
+            } else {
+                open.delete(name);
+                if (!open.size && timer !== null) { clearInterval(timer); timer = null; }
+            }
         });
         process.once('SIGTERM', () => {
             const cap = new Promise((res) => setTimeout(res, 1000));
